@@ -10,15 +10,17 @@ import (
 )
 
 func (cfg Config) handlerZoomWebhook(w http.ResponseWriter, r *http.Request) {
-	log.Println("Received request")
+	log.Println("/webhook: Received request")
 
 	bodydata, err := io.ReadAll(r.Body)
 	if err != nil {
 		// error response
+		log.Printf("Failed to read request body: %s\n", err)
 	}
 
 	//	Test signatures
 	if err := zoom.ValidateSender(r, bodydata, cfg.Zoom.ApiKey); err != nil {
+		log.Println("Error: Unrecognised Sender signature")
 		respondWithError(w, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), err)
 		return
 	}
@@ -26,6 +28,7 @@ func (cfg Config) handlerZoomWebhook(w http.ResponseWriter, r *http.Request) {
 	whBody := zoom.WebhookBody{}
 	err = json.Unmarshal(bodydata, &whBody)
 	if err != nil {
+		log.Println("Error: Failed to process request body")
 		respondWithError(w, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), err)
 		return
 	}
@@ -50,6 +53,7 @@ func (cfg Config) handlerZoomWebhook(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal(whBody.Payload, &payload)
 	if err != nil {
 		// err
+		log.Printf("Failed to unmarshal request body to payload struct: %s\n", err)
 		return
 	}
 	//	Start download go routine
