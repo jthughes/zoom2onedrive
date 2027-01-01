@@ -21,33 +21,51 @@ type Config struct {
 	OneDrive onedrive.OneDriveConfig
 }
 
+func middlewareLogRoute(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Println(r.URL.EscapedPath(), ": received request from", r.RemoteAddr)
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	const port = "8080"
 
+	fmt.Println("Started")
 	godotenv.Load("../../.env.zto")
 
 	cfg := Config{
 		Zoom: struct{ ApiKey string }{
 			ApiKey: os.Getenv("ZOOM_API_TOKEN"),
 		},
-		// OneDrive: onedrive.InitOneDrive(),
+		OneDrive: onedrive.InitOneDrive(),
 	}
 
 	// cfg.OneDrive.UploadFileToFolder("", "")
-
+	fmt.Println("Creating new mux")
 	mux := http.NewServeMux()
 
 	srv := &http.Server{
 		Addr:    ":" + port,
-		Handler: mux,
+		Handler: middlewareLogRoute(mux),
 	}
 
-	mux.HandleFunc("POST /webhook", cfg.handlerZoomWebhook)
+	fmt.Println("Registering endpoints")
+	fmt.Println("- POST /zoom/wh/recording-complete")
+	fmt.Println("- GET /onedrive/register")
+	fmt.Println("- GET /onedrive/callback")
+	fmt.Println("- GET /test")
+
+	mux.HandleFunc("POST /zoom/wh/recording-complete", cfg.handlerZoomWebhook)
+	mux.HandleFunc("GET /onedrive/register", cfg.handlerOnedriveRegistration)
+	mux.HandleFunc("GET /onedrive/callback", cfg.handlerOnedriveCallback)
+
 	mux.HandleFunc("GET /test", func(w http.ResponseWriter, _ *http.Request) {
-		log.Println("/test: Received request")
+		// log.Println("/test: Received request")
 		io.WriteString(w, "Zoom 2 Onedrive")
 	})
 
+	fmt.Println("Started")
 	log.Printf("Serving on port: %s\n", port)
 	log.Fatal(srv.ListenAndServe())
 
