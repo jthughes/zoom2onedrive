@@ -1,6 +1,7 @@
 package onedrive
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 )
 
 type OneDriveConfig struct {
@@ -18,7 +20,7 @@ type OneDriveConfig struct {
 	AppClientSecret string
 	TargetTenantID  string
 	TargetDriveID   string
-	TargetFolderIDs map[string]string
+	TargetFolderIDs map[UploadTarget]string
 	// FolderID       string
 	// BaseURL       string
 	CallbackState string
@@ -93,13 +95,37 @@ func InitOneDrive() OneDriveConfig {
 			Host:   "graph.microsoft.com",
 			Path:   "v1.0",
 		},
-		TargetFolderIDs: map[string]string{},
+		TargetFolderIDs: map[UploadTarget]string{},
 		// FolderID:    env[FolderID],
 
 		// BaseURL:        "https://graph.microsoft.com/v1.0",
 		CallbackState: "",
 	}
 
+}
+
+type UploadTarget int
+
+const (
+	TargetGospelTalks UploadTarget = iota
+	TargetMemorialMeetings
+	TargetBibleClasses
+)
+
+var uploadTargetName = map[UploadTarget]string{
+	TargetGospelTalks:      "Gospel Talks",
+	TargetMemorialMeetings: "Memorial Meetings",
+	TargetBibleClasses:     "Bible Classes",
+}
+
+func (target UploadTarget) String() string {
+	return uploadTargetName[target]
+}
+
+var UploadTargetEnum = map[string]UploadTarget{
+	"Gospel Talks":      TargetGospelTalks,
+	"Memorial Meetings": TargetMemorialMeetings,
+	"Bible Classes":     TargetBibleClasses,
 }
 
 type APIBasePath string
@@ -206,7 +232,7 @@ func (odcfg *OneDriveConfig) CreateAppFolders() error {
 			if folder.Name == path {
 				// Folder exists
 				created = true
-				odcfg.TargetFolderIDs[folder.Name] = folder.ID
+				odcfg.TargetFolderIDs[UploadTargetEnum[folder.Name]] = folder.ID
 				break
 			}
 		}
@@ -254,40 +280,40 @@ func (odcfg *OneDriveConfig) CreateAppFolders() error {
 		if err != nil {
 			return err
 		}
-		odcfg.TargetFolderIDs[newFolder.Name] = newFolder.ID
+		odcfg.TargetFolderIDs[UploadTargetEnum[newFolder.Name]] = newFolder.ID
 	}
 
 	return nil
 }
 
 // https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/long-running-actions?view=odsp-graph-online
-// func (graph OneDriveConfig) UploadFileToFolder(downloadPath, filename string) {
-//
-// 	file, err := os.Open(downloadPath)
-// 	if err != nil {
-// 		log.Fatalln("Error opening file")
-// 	}
-// 	defer file.Close()
-// 	log.Println("Opened File")
-//
-// 	// POST request to upload file to target
-// 	uploadURL, err := graph.requestUpload(filename)
-// 	if err != nil {
-// 		log.Println(err)
-// 		return
-// 	}
-//
-// 	// https://learn.microsoft.com/en-us/onedrive/developer/rest-api/api/driveitem_createuploadsession?view=odsp-graph-online
-// 	// New Request (PUT) - don't include auth header, only in POST
-// 	err = graph.uploadFileToURL(file, uploadURL)
-// 	if err != nil {
-// 		log.Println(err)
-// 		return
-// 	}
-//
-// 	// Check for file confliect response (409), or resume disconnected upload
-//
-// }
+func (odcfg OneDriveConfig) UploadFileToFolder(downloadPath, filename string, targetFolder UploadTarget) {
+
+	file, err := os.Open(path.Join(downloadPath, filename))
+	if err != nil {
+		log.Fatalln("Error opening file")
+	}
+	defer file.Close()
+	log.Println("Opened File")
+
+	// POST request to upload file to target
+	uploadURL, err := odcfg.requestUpload(filename, targetFolder)
+	if err != nil {
+		log.Println(err)
+		return
+	}
+	log.Printf("-> Received uploadURL: %s\n", uploadURL)
+	// https://learn.microsoft.com/en-us/onedrive/developer/rest-api/api/driveitem_createuploadsession?view=odsp-graph-online
+	// New Request (PUT) - don't include auth header, only in POST
+	err = odcfg.uploadFileToURL(file, uploadURL)
+	if err != nil {
+		log.Println(err)
+		return
+	}
+
+	// Check for file confliect response (409), or resume disconnected upload
+
+}
 
 func Request(request string, endpoint string, body any) (*http.Response, error) {
 	var buf bytes.Buffer
@@ -313,102 +339,138 @@ func Request(request string, endpoint string, body any) (*http.Response, error) 
 	return resp, err
 }
 
-//
-// func (graph OneDriveConfig) requestUpload(filename string) (string, error) {
-// 	type RequestUploadBodyItem struct {
-// 		ConflictBehaviour string `json:"@microsoft.graph.conflictBehavior"`
-// 		Name              string `json:"name"`
-// 	}
-// 	type RequestUploadBody struct {
-// 		Item RequestUploadBodyItem `json:"item"`
-// 	}
-// 	uploadBody := RequestUploadBody{
-// 		Item: RequestUploadBodyItem{
-// 			Name:              filename,
-// 			ConflictBehaviour: "rename",
-// 		},
-// 	}
-//
-// 	endpoint := fmt.Sprintf("%s/drives/%s/items/%s:/%s:/createUploadSession", graph.BaseURL, graph.DriveID, graph.FolderID, filename)
-//
-// 	res, err := Request("POST", endpoint, uploadBody)
-//
-// 	// Should be 200 OK.
-// 	type ResponseCreateUploadSession struct {
-// 		UploadUrl          string `json:"uploadUrl"`
-// 		ExpirationDateTime string `json:"expirationDateTime"`
-// 	}
-//
-// 	if res.StatusCode != http.StatusOK {
-// 		return "", fmt.Errorf("failed to request upload: %d %s", res.StatusCode, res.Status)
-// 	}
-//
-// 	var respBody ResponseCreateUploadSession
-// 	err = json.NewDecoder(res.Body).Decode(&respBody)
-// 	if err != nil {
-// 		return "", fmt.Errorf("failed to decode request body: %w\n", err)
-// 	}
-// 	return respBody.UploadUrl, nil
-// }
-//
-// func (graph OneDriveConfig) uploadFileToURL(file *os.File, uploadURL string) error {
-// 	const byteRangeSizeUnit = 327680
-// 	const byteRangeSize = byteRangeSizeUnit * 32
-//
-// 	nextByte := int64(0)
-//
-// 	fileInfo, err := file.Stat()
-// 	if err != nil {
-// 		return fmt.Errorf("failed to get file info: %w", err)
-// 	}
-// 	totalBytes := fileInfo.Size()
-//
-// 	client := http.DefaultClient
-//
-// 	fileReader := bufio.NewReader(file)
-//
-// 	for nextByte < totalBytes {
-// 		fragmentSize := min(byteRangeSize, totalBytes-nextByte)
-//
-// 		data := make([]byte, fragmentSize)
-// 		fileReader.Read(data)
-//
-// 		buffer := bytes.NewBuffer(data)
-//
-// 		req, err := http.NewRequest("PUT", uploadURL, buffer)
-// 		if err != nil {
-// 			return fmt.Errorf("failed to create request: %w", err)
-// 		}
-// 		req.Header.Add("Content-Length", fmt.Sprintf("%d", fragmentSize))
-// 		req.Header.Add("Content-Range", fmt.Sprintf("bytes %d-%d/%d", nextByte, fragmentSize-1, totalBytes))
-//
-// 		resp, err := client.Do(req)
-// 		if err != nil {
-// 			return fmt.Errorf("failed to do request: %w", err)
-// 		}
-//
-// 		if resp.StatusCode == http.StatusAccepted {
-// 			// Continue upload
-// 			// 202 Accepted
-// 			type ResponseePutUpload struct {
-// 				ExpirationDateTime string   `json:"expirationDateTime"`
-// 				NextExpectedRanges []string `json:"nextExpectedRanges"`
-// 			}
-// 			nextByte += fragmentSize
-//
-// 		} else if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
-// 			// Upload completed
-// 			type ResponseUploaded struct {
-// 				ID   string `json:"id"`
-// 				Name string `json:"name"`
-// 				Size int    `json:"size"`
-// 				File any    `json:"file"`
-// 			}
-// 			break
-// 		} else {
-// 			// error
-// 			return fmt.Errorf("received error: %d %s", resp.StatusCode, resp.Status)
-// 		}
-// 	}
-// 	return nil
-// }
+func (odcfg OneDriveConfig) requestUpload(filename string, targetFolder UploadTarget) (string, error) {
+	type RequestUploadBodyItem struct {
+		ConflictBehaviour string `json:"@microsoft.graph.conflictBehavior"`
+		Name              string `json:"name"`
+	}
+	type RequestUploadBody struct {
+		Item RequestUploadBodyItem `json:"item"`
+	}
+	uploadBody := RequestUploadBody{
+		Item: RequestUploadBodyItem{
+			Name:              filename,
+			ConflictBehaviour: "rename",
+		},
+	}
+
+	resp, err := odcfg.GraphAPIRequestWithJSON(
+		http.MethodPost,
+		BasePathDrive,
+		fmt.Sprintf("items/%s:/%s:/createUploadSession", odcfg.TargetFolderIDs[targetFolder], filename),
+		"",
+		uploadBody,
+	)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	//
+	// 	endpoint := fmt.Sprintf("%s/drives/%s/items/%s:/%s:/createUploadSession", graph.BaseURL, graph.DriveID, graph.FolderID, filename)
+	//
+	// 	res, err := Request("POST", endpoint, uploadBody)
+
+	// Should be 200 OK.
+	type ResponseCreateUploadSession struct {
+		UploadUrl          string `json:"uploadUrl"`
+		ExpirationDateTime string `json:"expirationDateTime"`
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("failed to request upload: %d %s", resp.StatusCode, resp.Status)
+	}
+
+	respBody := ResponseCreateUploadSession{}
+	err = GetResponseBody(resp.Body, &respBody)
+	if err != nil {
+		return "", err
+	}
+	// var respBody ResponseCreateUploadSession
+	// err = json.NewDecoder(res.Body).Decode(&respBody)
+	// if err != nil {
+	// 	return "", fmt.Errorf("failed to decode request body: %w\n", err)
+	// }
+	return respBody.UploadUrl, nil
+}
+
+func (graph OneDriveConfig) uploadFileToURL(file *os.File, uploadURL string) error {
+	const byteRangeSizeUnit = 327680
+	const byteRangeSize = byteRangeSizeUnit * 32
+
+	nextByte := int64(0)
+
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to get file info: %w", err)
+	}
+	// fi, err := os.Stat(filename)
+	// if err != nil {
+	// 	return fmt.Errorf("failed to get file info: %w", err)
+	// }
+	// log.Println("filesize:", fi.Size())
+
+	totalBytes := fileInfo.Size()
+	log.Printf("File to upload: %d\n", totalBytes)
+
+	client := http.DefaultClient
+
+	fileReader := bufio.NewReader(file)
+
+	log.Println("-> Beginning file upload...")
+	for nextByte < totalBytes {
+		fragmentSize := min(byteRangeSize, totalBytes-nextByte)
+
+		data := make([]byte, fragmentSize)
+		fileReader.Read(data)
+		// log.Println("data:", string(data))
+
+		buffer := bytes.NewBuffer(data)
+
+		req, err := http.NewRequest("PUT", uploadURL, buffer)
+		if err != nil {
+			return fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Add("Content-Length", fmt.Sprintf("%d", fragmentSize))
+		req.Header.Add("Content-Range", fmt.Sprintf("bytes %d-%d/%d", nextByte, fragmentSize-1, totalBytes))
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return fmt.Errorf("failed to do request: %w", err)
+		}
+		defer resp.Body.Close()
+		log.Println("Sending Packet...")
+		if resp.StatusCode == http.StatusAccepted {
+			log.Println("Fragment accepting, continuing upload...")
+			// Continue upload
+			// 202 Accepted
+			type ResponseePutUpload struct {
+				ExpirationDateTime string   `json:"expirationDateTime"`
+				NextExpectedRanges []string `json:"nextExpectedRanges"`
+			}
+			nextByte += fragmentSize
+
+		} else if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+			log.Println("Upload is complete!")
+			// Upload completed
+			type ResponseUploaded struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+				Size int    `json:"size"`
+				File any    `json:"file"`
+			}
+			respBody := ResponseUploaded{}
+			err = GetResponseBody(resp.Body, &respBody)
+			if err != nil {
+				return err
+			}
+			log.Println(respBody)
+			break
+		} else {
+			// error
+			log.Println("Received unexpected response")
+			return fmt.Errorf("received error: %d %s", resp.StatusCode, resp.Status)
+		}
+	}
+	return nil
+}

@@ -244,5 +244,5 @@ func (cfg *Config) handlerOnedriveTestUpload(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Upload file to target folder
-
+	cfg.OneDrive.UploadFileToFolder(".", "testfile.mp4", onedrive.TargetGospelTalks)
 }
