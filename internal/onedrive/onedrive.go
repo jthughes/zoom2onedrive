@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 )
 
@@ -16,11 +18,15 @@ type OneDriveConfig struct {
 	AppClientSecret string
 	TargetTenantID  string
 	TargetDriveID   string
+	TargetFolderIDs map[string]string
 	// FolderID       string
 	// BaseURL       string
 	CallbackState string
 	AccessToken   string
 	RefreshToken  string
+	Scopes        []string
+	LoginURL      url.URL
+	GraphURL      url.URL
 }
 
 type Environment int
@@ -72,13 +78,186 @@ func InitOneDrive() OneDriveConfig {
 		AppClientSecret: env[AppClientSecret],
 		TargetTenantID:  env[TargetTenantID],
 		TargetDriveID:   env[TargetDriveID],
-
+		Scopes: []string{
+			// "offline_access",
+			"Files.ReadWrite.AppFolder",
+			// "User.Read",
+		},
+		LoginURL: url.URL{
+			Scheme: "https",
+			Host:   "login.microsoftonline.com",
+			Path:   "common/oauth2/v2.0/",
+		},
+		GraphURL: url.URL{
+			Scheme: "https",
+			Host:   "graph.microsoft.com",
+			Path:   "v1.0",
+		},
+		TargetFolderIDs: map[string]string{},
 		// FolderID:    env[FolderID],
 
 		// BaseURL:        "https://graph.microsoft.com/v1.0",
 		CallbackState: "",
 	}
 
+}
+
+type APIBasePath string
+
+const (
+	BasePathApproot APIBasePath = "/drive/special/approot"
+	BasePathDrive   APIBasePath = "/drive"
+)
+
+// body should be a struct with json tags
+func (onedrive OneDriveConfig) GraphAPIRequestWithJSON(httpmethod string, basepath APIBasePath, path string, query string, payloadStruct any) (*http.Response, error) {
+	u := onedrive.GraphURL.JoinPath(string(basepath), path)
+	if query != "" {
+		u.RawQuery = query
+	}
+
+	log.Printf("-> Sending %s to %s\n", httpmethod, u.String())
+
+	client := &http.Client{}
+
+	var req *http.Request
+	var err error
+
+	if payloadStruct != nil {
+
+		data, err := json.Marshal(payloadStruct)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal payloadStruct to json: %w", err)
+		}
+		body := bytes.NewReader(data)
+		req, err = http.NewRequest(httpmethod, u.String(), body)
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req, err = http.NewRequest(httpmethod, u.String(), nil)
+	}
+
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", onedrive.AccessToken))
+
+	resp, err := client.Do(req)
+	if err != nil {
+		// err?
+		return nil, fmt.Errorf("failed to send post request to %s endpoint: %s\n", u.EscapedPath(), err)
+	}
+
+	log.Printf("-> Successfully received %s response: %s\n", u.EscapedPath(), resp.Status)
+
+	return resp, nil
+}
+
+func (onedrive OneDriveConfig) GraphAPIRequest(httpmethod string, basepath APIBasePath, path string, query string) (*http.Response, error) {
+	return onedrive.GraphAPIRequestWithJSON(httpmethod, basepath, path, query, nil)
+}
+
+func GetResponseBody(body io.ReadCloser, out any) error {
+	bodydata, err := io.ReadAll(body)
+	if err != nil {
+		// error response
+		return fmt.Errorf("Failed to read response body: %w", err)
+	}
+
+	err = json.Unmarshal(bodydata, out)
+	if err != nil {
+		return fmt.Errorf("Error: Failed to process response body: %w", err)
+	}
+	return nil
+}
+
+func (odcfg *OneDriveConfig) CreateAppFolders() error {
+	paths := []string{
+		"Gospel Talks",
+		"Memorial Meetings",
+		"Bible Classes",
+	}
+
+	// Get list of subfolders in App Folder (approot)
+	query := url.Values{}
+	query.Set("$select", "name,id")
+	resp, err := odcfg.GraphAPIRequest(http.MethodGet, BasePathApproot, "/children", query.Encode())
+	if err != nil {
+		return fmt.Errorf("-> error: %s\n", err)
+	}
+	defer resp.Body.Close()
+
+	type FolderResult struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+
+	body := struct {
+		Folders []FolderResult `json:"value"`
+	}{}
+
+	err = GetResponseBody(resp.Body, &body)
+	if err != nil {
+		return err
+	}
+
+	log.Println(body.Folders)
+
+	// Check for expected folders, and create any missing
+	for _, path := range paths {
+		created := false
+		for _, folder := range body.Folders {
+			if folder.Name == path {
+				// Folder exists
+				created = true
+				odcfg.TargetFolderIDs[folder.Name] = folder.ID
+				break
+			}
+		}
+		if created {
+			// Folder exists
+			continue
+		}
+		// Path does not already exist
+
+		// Create folder
+		log.Printf("-> Creating folder '%s'\n", path)
+		postResp, err := odcfg.GraphAPIRequestWithJSON(
+			http.MethodPost,
+			BasePathDrive,
+			fmt.Sprintf("items/%s/children", odcfg.TargetDriveID),
+			"",
+			struct {
+				Name              string   `json:"name"`
+				Folder            struct{} `json:"folder"`
+				ConflictBehaviour string   `json:"@microsoft.graph.conflictBehavior"`
+			}{
+				Name:              path,
+				Folder:            struct{}{},
+				ConflictBehaviour: "rename",
+			})
+		if err != nil {
+			return fmt.Errorf("-> failed to create folder at '%s': %s\n", path, err)
+		}
+		defer postResp.Body.Close()
+		// log.Println("-> Get Folder Response Status:", postResp.Status)
+		if postResp.StatusCode == http.StatusCreated {
+			// log.Printf("-> created location '%s'\n", path)
+		} else {
+			log.Printf("-> error creating location '%s': %s\n", path, postResp.Status)
+			respBody, err := io.ReadAll(postResp.Body)
+			if err != nil {
+				return fmt.Errorf("-> error reading error body: %s\n", err)
+			}
+			log.Printf("-> error body: %s\n", respBody)
+		}
+
+		newFolder := FolderResult{}
+
+		err = GetResponseBody(postResp.Body, &newFolder)
+		if err != nil {
+			return err
+		}
+		odcfg.TargetFolderIDs[newFolder.Name] = newFolder.ID
+	}
+
+	return nil
 }
 
 // https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/long-running-actions?view=odsp-graph-online

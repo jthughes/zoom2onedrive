@@ -54,11 +54,14 @@ func main() {
 	fmt.Println("- POST /zoom/wh/recording-complete")
 	fmt.Println("- GET /onedrive/register")
 	fmt.Println("- GET /onedrive/callback")
+	fmt.Println("- GET /onedrive/test/upload/gospel")
 	fmt.Println("- GET /test")
 
 	mux.HandleFunc("POST /zoom/wh/recording-complete", cfg.handlerZoomWebhook)
 	mux.HandleFunc("GET /onedrive/register", cfg.handlerOnedriveRegistration)
 	mux.HandleFunc("GET /onedrive/callback", cfg.handlerOnedriveCallback)
+
+	mux.HandleFunc("GET /onedrive/test/upload/gospel", cfg.handlerOnedriveTestUpload)
 
 	mux.HandleFunc("GET /test", func(w http.ResponseWriter, _ *http.Request) {
 		// log.Println("/test: Received request")

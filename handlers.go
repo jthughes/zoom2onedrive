@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jthughes/zoom2onedrive/internal/onedrive"
 	"github.com/jthughes/zoom2onedrive/internal/zoom"
 )
 
@@ -78,31 +79,39 @@ func (cfg *Config) handlerOnedriveRegistration(w http.ResponseWriter, r *http.Re
 
 	secretState := rand.Text()
 
-	builder := strings.Builder{}
+	// data := url.Values{}
+	// data.Set("client_id=%s", cfg.OneDrive.AppID)
+	// data.Set("response_type=%s", "code")
+	// data.Set("redirect_uri=%s", redirectURL.String())
+	// data.Set("response_mode=%s", "query")
+	// data.Set("scope=%s", url.PathEscape(strings.Join(cfg.OneDrive.Scopes, " ")))
+	// data.Set("state=%s", secretState)
+	// query := data.Encode()
 
-	fmt.Fprintf(&builder, "client_id=%s", cfg.OneDrive.AppID)
-	fmt.Fprintf(&builder, "&response_type=%s", "code")
-	fmt.Fprintf(&builder, "&redirect_uri=%s", redirectURL.String())
-	fmt.Fprintf(&builder, "&response_mode=%s", "query")
-	fmt.Fprintf(&builder, "&scope=%s", url.PathEscape("offline_access Files.Read.All Files.ReadWrite.All"))
-	fmt.Fprintf(&builder, "&state=%s", secretState)
+	// scope := ".default"
+	scope := strings.Join(cfg.OneDrive.Scopes, " ")
+	log.Println("-> scope:", scope)
+	log.Println("-> scope:", url.PathEscape(scope))
+	u := cfg.OneDrive.LoginURL.JoinPath("authorize")
+	query := u.Query()
+	query.Add("client_id", cfg.OneDrive.AppID)
+	query.Add("response_type", "code")
+	query.Add("redirect_uri", redirectURL.String())
+	query.Add("response_mode", "query")
+	query.Add("scope", url.PathEscape(scope))
+	query.Add("state", secretState)
+	u.RawQuery = query.Encode()
 
-	query := builder.String()
-
-	u := url.URL{
-		Scheme:   "https",
-		Host:     "login.microsoftonline.com",
-		Path:     "common/oauth2/v2.0/authorize",
-		RawQuery: query,
-	}
 	cfg.OneDrive.CallbackState = secretState
 	log.Printf("-> Redirecting request to %s/%s", u.Host, u.Path)
+	// log.Printf("-> Redirecting request to %s", u.String())
 	http.Redirect(w, r, u.String(), http.StatusFound)
 
 }
 
 // Configures tenant id if unset
 func (cfg *Config) handlerOnedriveCallback(w http.ResponseWriter, r *http.Request) {
+	// log.Println(*r)
 	if r.FormValue("state") != cfg.OneDrive.CallbackState {
 		// err
 		respondWithError(w, http.StatusForbidden, http.StatusText(http.StatusForbidden), fmt.Errorf("callback query paremeters did not match"))
@@ -110,8 +119,20 @@ func (cfg *Config) handlerOnedriveCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	cfg.OneDrive.CallbackState = ""
+	// log.Println(r.URL)
+
+	if r.Form.Has("error") {
+		respondWithError(w, http.StatusNoContent, http.StatusText(http.StatusNoContent), nil)
+		log.Println("-> Callback reports error:", r.Form.Get("error_description"))
+		return
+	} else if r.Form.Has("code") != true {
+		respondWithError(w, http.StatusBadRequest, http.StatusText(http.StatusBadRequest), nil)
+		log.Println("-> Callback does not contain code in query")
+		return
+	}
 
 	code := r.FormValue("code")
+	log.Println("-> code:", code)
 
 	redirectURL := url.URL{
 		Scheme: "https",
@@ -122,16 +143,13 @@ func (cfg *Config) handlerOnedriveCallback(w http.ResponseWriter, r *http.Reques
 	data := url.Values{}
 	data.Set("client_id", cfg.OneDrive.AppID)
 	data.Set("grant_type", "authorization_code")
-	data.Set("scope", url.PathEscape("Files.ReadWrite.All"))
+	data.Set("scope", url.PathEscape(strings.Join(cfg.OneDrive.Scopes, " ")))
 	data.Set("code", code)
 	data.Set("redirect_uri", redirectURL.String())
 	// data.Set("client_secret", cfg.OneDrive.AppClientSecret)
 
-	u := url.URL{
-		Scheme: "https",
-		Host:   "login.microsoftonline.com",
-		Path:   "common/oauth2/v2.0/token",
-	}
+	// log.Println("-> data:", data)
+	u := cfg.OneDrive.LoginURL.JoinPath("token")
 
 	log.Println("-> Sending POST to", u.String())
 
@@ -153,7 +171,7 @@ func (cfg *Config) handlerOnedriveCallback(w http.ResponseWriter, r *http.Reques
 	}
 	if resp.StatusCode != http.StatusOK {
 		log.Println("/token response not OK:", resp.Status)
-		var body interface{}
+		var body any
 		_ = json.NewDecoder(resp.Body).Decode(&body)
 		log.Println(body)
 		return
@@ -186,7 +204,45 @@ func (cfg *Config) handlerOnedriveCallback(w http.ResponseWriter, r *http.Reques
 
 	cfg.OneDrive.AccessToken = body.AccessToken
 	cfg.OneDrive.RefreshToken = body.RefreshToken
+	log.Println("token:", cfg.OneDrive.AccessToken)
 
 	log.Println("-> Succesfully acquired access and refresh tokens")
+
+}
+
+// Configures tenant id if unset
+func (cfg *Config) handlerOnedriveTestUpload(w http.ResponseWriter, r *http.Request) {
+
+	// Check that this endpoint can be called?
+
+	if cfg.OneDrive.TargetDriveID == "" {
+		query := url.Values{}
+		query.Set("$select", "name,id")
+		resp, err := cfg.OneDrive.GraphAPIRequest(http.MethodGet, onedrive.BasePathApproot, "", query.Encode())
+		if err != nil {
+			log.Printf("-> failed to get approot: %s", err)
+			return
+		}
+		defer resp.Body.Close()
+
+		type driveNameID struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+
+		root := driveNameID{}
+
+		onedrive.GetResponseBody(resp.Body, &root)
+
+		cfg.OneDrive.TargetDriveID = root.ID
+	}
+
+	err := cfg.OneDrive.CreateAppFolders()
+	if err != nil {
+		log.Printf("-> error: %s\n", err)
+		return
+	}
+
+	// Upload file to target folder
 
 }
